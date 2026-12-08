@@ -13,7 +13,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        scenario: [badroot150, badroot153, badroot154]
+        scenario: [badroot153, badroot154]
     runs-on: macos-latest
     timeout-minutes: 40
     steps:

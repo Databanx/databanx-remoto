@@ -365,7 +365,7 @@ badroot150 | badroot153 | badroot154)
       step "recovery attempt: run a root --server for 45s, as the login-window agent does after a reboot"
       sudo "$APP/Contents/MacOS/RustDesk" --server >/dev/null 2>&1 &
       sleep 45
-      sudo pkill -f '^/Applications/RustDesk.app/Contents/MacOS/RustDesk --server$' -U 0 || true
+      sudo pkill -U 0 -f '^/Applications/RustDesk.app/Contents/MacOS/RustDesk --server$' || true
       sleep 2
       show_root2
       restart_server
