@@ -401,6 +401,8 @@ pub struct Connection<'a> {
     unauthorized_id: Option<UnauthorizedID>,
     require_2fa: Option<totp_rs::TOTP>,
     awaiting_2fa: bool,
+    // Databanx Remoto: set once the technician proved the password; the CM "Accept" only counts after it.
+    password_verified: bool,
     trusted_device: Option<crate::trusted_devices::host::Attempt>,
     keyboard: bool,
     clipboard: bool,
@@ -626,6 +628,7 @@ impl Connection<'_> {
             },
             require_2fa: crate::auth_2fa::get_2fa(None),
             awaiting_2fa: false,
+            password_verified: false,
             trusted_device: None,
             // Defer display enumeration until login succeeds. Monitor login replaces this
             // with the primary index returned with the refreshed display snapshot.
@@ -810,6 +813,12 @@ impl Connection<'_> {
                 }
                 Some(data) = rx_from_cm.recv() => {
                     match data {
+                        ipc::Data::Authorize
+                            if crate::databanx::require_click_after_password()
+                                && !conn.password_verified =>
+                        {
+                            log::warn!("Ignoring accept: the technician has not entered the password");
+                        }
                         ipc::Data::Authorize => {
                             conn.set_conn_audit_primary_auth(ConnAuditPrimaryAuth::Click);
                             conn.trusted_device = None;
@@ -2762,6 +2771,52 @@ impl Connection<'_> {
         state.failures = 0;
     }
 
+    /// Databanx Remoto login: the technician must know the password *and* the customer must
+    /// click "Accept". An empty or wrong password never opens the accept window, and the
+    /// `ipc::Data::Authorize` handler ignores the click until `password_verified` is set.
+    async fn handle_databanx_login(
+        &mut self,
+        my_id: String,
+        my_name: String,
+        allow_logon_screen_password: bool,
+    ) -> bool {
+        if self.lr.password.is_empty() {
+            self.send_login_error(crate::client::LOGIN_MSG_PASSWORD_EMPTY)
+                .await;
+            return true;
+        }
+        // Secondary windows of an accepted session (file transfer, reconnect) reuse its
+        // password, which rotates once the first window is authorized.
+        if !self.is_recent_session(false) {
+            let (failure, res) = self.check_failure(0).await;
+            if !res {
+                return true;
+            }
+            let ok = self.validate_password(allow_logon_screen_password);
+            self.update_failure_with_scope(failure, ok, 0, FailureScope::Default);
+            if !ok {
+                self.check_update_temporary_password(false);
+                self.send_login_error(crate::client::LOGIN_MSG_PASSWORD_WRONG)
+                    .await;
+                return true;
+            }
+        }
+        self.password_verified = true;
+        #[cfg(not(any(target_os = "android", target_os = "ios")))]
+        {
+            let os_username = self.lr.os_login.username.clone();
+            if should_use_terminal_os_login_scope(self.terminal, &os_username) {
+                if let Some(keep_alive) = self.prepare_terminal_login_for_authorization().await {
+                    return keep_alive;
+                }
+            }
+        }
+        self.try_start_cm(my_id, my_name, false);
+        self.send_login_error(crate::client::LOGIN_MSG_NO_PASSWORD_ACCESS)
+            .await;
+        true
+    }
+
     fn validate_password(&mut self, allow_permanent_password: bool) -> bool {
         if password::temporary_enabled() {
             let password = password::temporary_password();
@@ -3184,6 +3239,12 @@ impl Connection<'_> {
             let allow_logon_screen_password =
                 crate::get_builtin_option(keys::OPTION_ALLOW_LOGON_SCREEN_PASSWORD) == "Y"
                     && is_logon();
+
+            if crate::databanx::require_click_after_password() {
+                return self
+                    .handle_databanx_login(lr.my_id, lr.my_name, allow_logon_screen_password)
+                    .await;
+            }
 
             if (password::approve_mode() == ApproveMode::Click && !allow_logon_screen_password)
                 || password::approve_mode() == ApproveMode::Both && !password::has_valid_password()
