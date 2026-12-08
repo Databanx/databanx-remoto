@@ -41,6 +41,7 @@ sudo chmod 700 "$ACL_DIR"
 sudo chmod +a "$ME allow list,add_file,search,add_subdirectory,delete_child,readattr,writeattr,readextattr,writeextattr,readsecurity,file_inherit,directory_inherit" "$ACL_DIR"
 id rdother
 ls -lde "$ACL_DIR"
+swiftc -O "$E/attackwatch.swift" -o /Users/Shared/rd-attackwatch && chmod 755 /Users/Shared/rd-attackwatch
 
 hdiutil create -quiet -size 64m -fs APFS -volname RDE2E "$RUNNER_TEMP/rde2e.dmg"
 hdiutil attach -quiet "$RUNNER_TEMP/rde2e.dmg"

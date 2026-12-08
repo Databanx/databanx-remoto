@@ -20,7 +20,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { name: final, sha: b2156d1fb05eafda0a822dd788f796161922a59e }
+          - { name: private, sha: 121cf2bdee82173d131fe1531196958d290b7481 }
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
         with:
@@ -55,7 +55,7 @@ jobs:
       fail-fast: false
       matrix:
         os: [macos-26, macos-15]
-        name: [final]
+        name: [private]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
