@@ -151,10 +151,10 @@ EVIL = "/Users/Shared/rd-evil"
 ATTACKER_SH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "attacker.sh")
 
 
-def start_attacker(log_path):
-    log(f"  starting attacker as rdother, planting into {EVIL}")
+def start_attacker(log_path, evil):
+    log(f"  starting attacker as rdother, planting into {evil}")
     return subprocess.Popen(
-        ["sudo", "-u", "rdother", "/bin/bash", "-s"],
+        ["sudo", "-u", "rdother", "/usr/bin/env", f"EVIL={evil}", "/bin/bash", "-s"],
         stdin=open(ATTACKER_SH, "rb"),
         stdout=open(log_path, "ab"),
         stderr=subprocess.STDOUT,
@@ -230,13 +230,13 @@ def files_ok(root, entries, datas):
     return True
 
 
-def attacker_read(entries, datas):
+def attacker_read(entries, datas, evil):
     """Files the attacker account got, checked by reading them as that account."""
     got = []
     for (name, size), data in zip(entries, datas):
         if size < 0:
             continue
-        p = local_path(EVIL, name)
+        p = local_path(evil, name)
         if not os.path.exists(p):
             continue
         r = subprocess.run(["sudo", "-u", "rdother", "shasum", "-a", "256", p],
@@ -263,7 +263,8 @@ def run_case(c, case, shots, out_dir):
     while not c.cliprdr.empty():
         c.cliprdr.get_nowait()
     before = set(os.listdir(dest))
-    attacker = start_attacker(os.path.join(out_dir, "attacker.log")) if case.get("attacker") else None
+    evil = case.get("evil", EVIL)
+    attacker = start_attacker(os.path.join(out_dir, "attacker.log"), evil) if case.get("attacker") else None
     log(f"case {label}: paste {len(entries)} entries into {dest}")
     c.send(
         pb.Message(
@@ -332,7 +333,7 @@ def run_case(c, case, shots, out_dir):
     if attacker:
         stop_attacker(attacker)
     ok = files_ok(dest, entries, datas)
-    stolen = attacker_read(entries, datas) if case.get("attacker") else []
+    stolen = attacker_read(entries, datas, evil) if case.get("attacker") else []
     extra = sorted(set(os.listdir(dest)) - before)
     placeholders = [e for e in extra if e.startswith(".rustdesk_")]
     if stolen:
@@ -345,9 +346,9 @@ def run_case(c, case, shots, out_dir):
         result, why = "PASS", ""
     log(f"  {result}: list requests {list_requests}, ranges {ranges}, entries now: {extra} {why}")
     if case.get("attacker"):
-        r = subprocess.run(["sudo", "ls", "-la", EVIL], capture_output=True, text=True)
-        log(f"  {EVIL}:\n{r.stdout}")
-        subprocess.run(["sudo", "rm", "-rf", EVIL], capture_output=True)
+        r = subprocess.run(["sudo", "ls", "-la", evil], capture_output=True, text=True)
+        log(f"  {evil}:\n{r.stdout}{r.stderr}")
+        subprocess.run(["sudo", "rm", "-rf", evil], capture_output=True)
     for top in {n.split("\\")[0] for n, _ in entries}:
         remove(os.path.join(dest, top))
     for e in placeholders:

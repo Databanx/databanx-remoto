@@ -89,6 +89,8 @@ print(json.dumps([
         ["rd-e2e-dir", -1], ["rd-e2e-dir\\a.bin", 300001], ["rd-e2e-dir\\sub", -1],
         ["rd-e2e-dir\\sub\\b.bin", 70001], ["rd-e2e-c.bin", 1048576]]},
     dict(one("hijack", home, 1048576), attacker=True, linger=12),
+    dict(one("hijack-exfat", home, 1048576), attacker=True, linger=12, evil="/Volumes/RDEXFAT/rd-evil"),
+    dict(one("hijack-noown", home, 1048576), attacker=True, linger=12, evil="/Volumes/RDNOOWN/rd-evil"),
     one("home-again", home, 1048576),
 ]))
 EOF

@@ -1,7 +1,7 @@
 #!/bin/bash
 # Runs as a second local account (rdother). Plants a file with each placeholder's name, which
 # every account can list in /tmp, in a folder this account owns and can read.
-EVIL=/Users/Shared/rd-evil
+EVIL=${EVIL:-/Users/Shared/rd-evil}
 mkdir -p "$EVIL" && chmod 777 "$EVIL"
 id
 seen=" "
