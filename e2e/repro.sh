@@ -108,7 +108,7 @@ report() {
   newlines >"$new"
   cp "$new" "$OUT/"
   echo "::group::[$label] new log lines (filtered)"
-  grep -E 'sync|ipc_service|Rejected|ipc server|start --server|Configuration|root-update|Update|tries|Username|panick|error|ERROR|WARN' "$new" | head -400
+  grep -E 'sync|ipc_service|Rejected|ipc server|start --server|Configuration|root-update|Update|tries|Username|panick|error|ERROR|WARN|occupied|takeover|server not started|try start server' "$new" | grep -vE 'test nat|api/|STUN|IPv6|Heartbeat|TCP proxy' | head -400
   echo "::endgroup::"
   local starts fail timed ok conn rej skip cfgrej
   starts=$(grep -c 'tries of ipc service connection: 30' "$new")
@@ -119,7 +119,10 @@ report() {
   rej=$(grep -c 'Rejected unauthorized connection on protected service-scoped IPC' "$new")
   skip=$(grep -c 'skipped config sync' "$new")
   cfgrej=$(grep -c 'Configuration sync rejected' "$new")
-  echo "RESULT $SCENARIO [$label] console=$(stat -f '%u' /dev/console) locked=$(screen_locked) version=$(app_version) server_starts=$starts initial_sync_failed=$fail timed_out_3s=$timed synced_log=$ok connect_failed=$conn root_rejected=$rej skipped=$skip sync_rejected=$cfgrej" |
+  local clientrej mainrej
+  clientrej=$(grep -c 'Rejected service sync client' "$new")
+  mainrej=$(grep -c 'Rejected Unix main IPC connection' "$new")
+  echo "RESULT $SCENARIO [$label] console=$(stat -f '%u' /dev/console) locked=$(screen_locked) version=$(app_version) server_starts=$starts initial_sync_failed=$fail timed_out_3s=$timed synced_log=$ok connect_failed=$conn root_rejected=$rej skipped=$skip sync_rejected=$cfgrej sync_client_rejected=$clientrej main_ipc_rejected=$mainrej" |
     tee -a "$SUMMARY"
   snap
 }
@@ -315,6 +318,98 @@ console153)
     sleep 25
     report "console-restored-after-$owner"
   done
+  ;;
+fresh154)
+  base_install 1.5.4
+  for n in 1 2 3; do
+    step "restart --server #$n"
+    restart_server
+    sleep 25
+    report "server-restart-$n"
+  done
+  for n in 1 2; do
+    step "restart service then --server #$n"
+    restart_service
+    sleep 3
+    restart_server
+    sleep 25
+    report "service-restart-$n"
+  done
+  ;;
+cliupdate153to154 | cliupdate150to154)
+  from=${SCENARIO#cliupdate}
+  from=${from%to154}
+  from="${from:0:1}.${from:1:1}.${from:2:1}"
+  base_install "$from"
+  step "update $from -> 1.5.4 through --update <dmg>"
+  dmg=$(dmg_of 1.5.4)
+  sudo "$APP/Contents/MacOS/RustDesk" --update "$dmg" 2>&1 | tail -20
+  wait_version 1.5.4 240
+  sleep 30
+  report "after-cli-update"
+  for n in 1 2; do
+    step "restart --server #$n"
+    restart_server
+    sleep 25
+    report "cli-server-restart-$n"
+  done
+  ;;
+drag153to154)
+  base_install 1.5.3
+  step "replace the bundle with 1.5.4 while services keep running"
+  copy_app 1.5.4
+  for n in 1 2; do
+    step "restart --server #$n (root service still the 1.5.3 process)"
+    restart_server
+    sleep 25
+    report "drag-server-restart-$n"
+  done
+  step "open the 1.5.4 GUI"
+  open "$APP" || true
+  sleep 30
+  report "drag-gui-open"
+  step "restart the root service, then --server"
+  restart_service
+  sleep 3
+  restart_server
+  sleep 25
+  report "drag-service-restart"
+  ;;
+guifirst153 | guifirst154)
+  v="1.5.${SCENARIO#guifirst15}"
+  base_install "$v"
+  step "stop --server, open the GUI so it hosts the server in-process"
+  launchctl bootout gui/"$UID_"/$AGT_LABEL 2>/dev/null ||
+    sudo launchctl bootout gui/"$UID_"/$AGT_LABEL
+  sleep 3
+  open "$APP"
+  sleep 30
+  report "gui-only"
+  step "start the --server agent while the GUI holds the main IPC"
+  launchctl bootstrap gui/"$UID_" "$AGENT_PLIST" 2>/dev/null ||
+    sudo launchctl bootstrap gui/"$UID_" "$AGENT_PLIST"
+  sleep 30
+  report "agent-after-gui"
+  sleep 30
+  report "agent-after-gui-later"
+  step "restart --server"
+  restart_server
+  sleep 25
+  report "agent-restart"
+  ;;
+console154)
+  base_install 1.5.4
+  console_uid=$(stat -f '%u' /dev/console)
+  step "/dev/console owned by uid 0, restart --server"
+  sudo chown 0 /dev/console
+  restart_server
+  sleep 25
+  report "console-0-server-restart"
+  step "give /dev/console back to uid $console_uid, restart --server"
+  sudo chown "$console_uid" /dev/console
+  restart_server
+  sleep 25
+  report "console-restored"
   ;;
 natural-lock)
   base_install 1.5.3
