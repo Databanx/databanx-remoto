@@ -20,8 +20,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { name: fix, sha: 62cf24e5a0c67a78bef9e6f016e105395129e17b }
-          - { name: vuln, sha: cbbb89a8f52a11a7513bca1728372e4e2c89ae6c }
+          - { name: final, sha: b2156d1fb05eafda0a822dd788f796161922a59e }
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
         with:
@@ -56,7 +55,7 @@ jobs:
       fail-fast: false
       matrix:
         os: [macos-26, macos-15]
-        name: [fix, vuln]
+        name: [final]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
