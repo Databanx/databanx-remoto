@@ -20,7 +20,7 @@ ROOT_PREFS=/var/root/Library/Preferences/com.carriez.RustDesk
 USER_LOGS="$HOME/Library/Logs/RustDesk"
 ROOT_LOGS=/var/root/Library/Logs/RustDesk
 SUMMARY="$OUT/summary.txt"
-: >"$WORK/state/snap"
+echo "1970-01-01 00:00:00" >"$WORK/state/mark"
 
 step() { echo; echo "=================== $(date +%T) $*"; }
 
@@ -78,17 +78,17 @@ logfiles() {
   sudo find "$USER_LOGS" "$ROOT_LOGS" -type f -name '*.log' 2>/dev/null | sort
 }
 
+# flexi_logger renames rCURRENT on every start, so select lines by timestamp, not offset.
 snap() {
-  local f
-  logfiles | while read -r f; do echo "$f $(sudo wc -l "$f" | awk '{print $1}')"; done >"$WORK/state/snap"
+  date '+%Y-%m-%d %H:%M:%S' >"$WORK/state/mark"
 }
 
 newlines() {
-  local f old tag
+  local f tag mark
+  mark=$(cat "$WORK/state/mark" 2>/dev/null)
   logfiles | while read -r f; do
-    old=$(awk -v f="$f" '$1==f{print $2}' "$WORK/state/snap")
     tag=$(echo "$f" | sed -e "s|$HOME|~|" -e 's|/Library/Logs/RustDesk||')
-    sudo tail -n +"$(( ${old:-0} + 1 ))" "$f" | sed "s|^|[$tag] |"
+    sudo cat "$f" | awk -v m="$mark" -v t="$tag" 'substr($0, 2, 19) >= m { print "[" t "] " $0 }'
   done
 }
 
@@ -230,6 +230,32 @@ cliupdate150to153)
     restart_server
     sleep 25
     report "cli-server-restart-$n"
+  done
+  ;;
+console153)
+  # The root service only accepts a non-root _service peer whose uid owns /dev/console.
+  base_install 1.5.3
+  console_uid=$(stat -f '%u' /dev/console)
+  for owner in 0 502; do
+    step "/dev/console owned by uid $owner (login window / another user's desktop), restart --server"
+    snap
+    sudo chown "$owner" /dev/console
+    stat -f 'console owner now %Su(%u)' /dev/console
+    restart_server
+    sleep 25
+    report "console-$owner-server-restart"
+    step "restart the root service too, while /dev/console is still uid $owner"
+    restart_service
+    sleep 3
+    restart_server
+    sleep 25
+    report "console-$owner-service-restart"
+    step "give /dev/console back to uid $console_uid, restart --server"
+    sudo chown "$console_uid" /dev/console
+    stat -f 'console owner now %Su(%u)' /dev/console
+    restart_server
+    sleep 25
+    report "console-restored-after-$owner"
   done
   ;;
 autoupdate150)
