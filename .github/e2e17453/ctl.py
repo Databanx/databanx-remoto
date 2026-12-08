@@ -433,7 +433,8 @@ def run_reverse(c, case, shots):
     if resp is None or resp.format_data_response.msg_flags != 1:
         res["why"] = f"no file list: {resp}"
         return res
-    entries = parse_descriptors(resp.format_data_response.format_data)
+    # The Mac separates folders with "/" in these names (as master does); compare Windows-style.
+    entries = [(n.replace("/", "\\"), sz) for n, sz in parse_descriptors(resp.format_data_response.format_data)]
     log(f"  file list: {entries}")
     got = {}
     for i, (name, size) in enumerate(entries):
