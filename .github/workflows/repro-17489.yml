@@ -13,7 +13,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        scenario: [console153, fresh153, drag150to153]
+        scenario: [natural-lock, natural-displaysleep, natural-screensaver, natural-fus]
     runs-on: macos-latest
     timeout-minutes: 40
     steps:

@@ -119,9 +119,67 @@ report() {
   rej=$(grep -c 'Rejected unauthorized connection on protected service-scoped IPC' "$new")
   skip=$(grep -c 'skipped config sync' "$new")
   cfgrej=$(grep -c 'Configuration sync rejected' "$new")
-  echo "RESULT $SCENARIO [$label] version=$(app_version) server_starts=$starts initial_sync_failed=$fail timed_out_3s=$timed synced_log=$ok connect_failed=$conn root_rejected=$rej skipped=$skip sync_rejected=$cfgrej" |
+  echo "RESULT $SCENARIO [$label] console=$(stat -f '%u' /dev/console) locked=$(screen_locked) version=$(app_version) server_starts=$starts initial_sync_failed=$fail timed_out_3s=$timed synced_log=$ok connect_failed=$conn root_rejected=$rej skipped=$skip sync_rejected=$cfgrej" |
     tee -a "$SUMMARY"
   snap
+}
+
+screen_locked() {
+  ioreg -n Root -d1 2>/dev/null | grep -cE 'CGSSessionScreenIsLocked"=(Yes|true)'
+}
+
+console_state() {
+  echo "console: $(stat -f '%Su(%u) mode=%Sp ctime=%Sc' /dev/console) locked=$(screen_locked)"
+  who
+}
+
+# Apply a real macOS session event, then check what a fresh --server sees.
+natural_trigger() {
+  local name=$1
+  shift
+  step "trigger: $name"
+  console_state
+  snap
+  "$@"
+  echo "trigger command exit: $?"
+  for i in 1 2 3 4 5; do sleep 2; console_state | head -1; done
+  restart_server
+  sleep 25
+  report "$name-server-restart"
+  sleep 30
+  console_state
+  restart_server
+  sleep 25
+  report "$name-server-restart-later"
+}
+
+require_password_on_lock() {
+  defaults write com.apple.screensaver askForPassword -int 1
+  defaults write com.apple.screensaver askForPasswordDelay -int 0
+  sudo defaults write /Library/Preferences/com.apple.screensaver askForPassword -int 1
+  sudo defaults write /Library/Preferences/com.apple.screensaver askForPasswordDelay -int 0
+}
+
+lock_keystroke() {
+  osascript -e 'tell application "System Events" to keystroke "q" using {control down, command down}'
+}
+
+fus_login_window() {
+  local cgs="/System/Library/CoreServices/Menu Extras/User.menu/Contents/Resources/CGSession"
+  if [ -x "$cgs" ]; then
+    "$cgs" -suspend
+  else
+    echo "CGSession not present on this image"
+    return 1
+  fi
+}
+
+display_sleep() {
+  pmset displaysleepnow
+}
+
+wake_display() {
+  caffeinate -u -t 3
 }
 
 wait_ready() {
@@ -257,6 +315,26 @@ console153)
     sleep 25
     report "console-restored-after-$owner"
   done
+  ;;
+natural-lock)
+  base_install 1.5.3
+  require_password_on_lock
+  natural_trigger lock-keystroke lock_keystroke
+  ;;
+natural-displaysleep)
+  base_install 1.5.3
+  require_password_on_lock
+  natural_trigger display-sleep display_sleep
+  natural_trigger display-wake wake_display
+  ;;
+natural-screensaver)
+  base_install 1.5.3
+  require_password_on_lock
+  natural_trigger screensaver open -a ScreenSaverEngine
+  ;;
+natural-fus)
+  base_install 1.5.3
+  natural_trigger fus-login-window fus_login_window
   ;;
 autoupdate150)
   AUTO_UPDATE=Y base_install 1.5.0
