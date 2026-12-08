@@ -1,0 +1,268 @@
+#!/bin/bash
+# Reproduction harness for rustdesk/rustdesk#17489 on a GitHub-hosted macOS runner.
+# The user --server logs "initial config sync from root failed" when it reaches the
+# root service's _service socket but never gets Data::SyncConfig(Some(..)) back.
+set -u
+
+SCENARIO="$1"
+case "$(uname -m)" in arm64) ARCH=aarch64 ;; *) ARCH=x86_64 ;; esac
+WORK="${RUNNER_TEMP:-/tmp}/r17489"
+OUT="$WORK/out"
+mkdir -p "$WORK/dl" "$WORK/state" "$OUT"
+UID_=$(id -u)
+APP=/Applications/RustDesk.app
+SVC_LABEL=com.carriez.RustDesk_service
+AGT_LABEL=com.carriez.RustDesk_server
+DAEMON_PLIST=/Library/LaunchDaemons/$SVC_LABEL.plist
+AGENT_PLIST=/Library/LaunchAgents/$AGT_LABEL.plist
+USER_PREFS="$HOME/Library/Preferences/com.carriez.RustDesk"
+ROOT_PREFS=/var/root/Library/Preferences/com.carriez.RustDesk
+USER_LOGS="$HOME/Library/Logs/RustDesk"
+ROOT_LOGS=/var/root/Library/Logs/RustDesk
+SUMMARY="$OUT/summary.txt"
+: >"$WORK/state/snap"
+
+step() { echo; echo "=================== $(date +%T) $*"; }
+
+dmg_of() {
+  local v=$1 f="$WORK/dl/rustdesk-$1-$ARCH.dmg"
+  [ -f "$f" ] || curl -fsSL --retry 3 -o "$f" \
+    "https://github.com/rustdesk/rustdesk/releases/download/$v/rustdesk-$v-$ARCH.dmg"
+  echo "$f"
+}
+
+app_version() {
+  /usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$APP/Contents/Info.plist" 2>/dev/null
+}
+
+# Finder-style install: the old bundle goes to the Trash, the new one is copied by the user.
+copy_app() {
+  local v=$1 dmg mnt
+  dmg=$(dmg_of "$v")
+  mnt="$WORK/mnt-$v"
+  mkdir -p "$mnt"
+  hdiutil attach -readonly -nobrowse -mountpoint "$mnt" "$dmg" >/dev/null
+  if [ -e "$APP" ]; then
+    mkdir -p "$HOME/.Trash"
+    sudo mv "$APP" "$HOME/.Trash/RustDesk-$(app_version)-$(date +%s).app"
+  fi
+  ditto "$mnt/RustDesk.app" "$APP"
+  hdiutil detach "$mnt" -force >/dev/null
+  echo "installed app version: $(app_version)"
+}
+
+write_user_prefs() {
+  mkdir -p "$USER_PREFS"
+  # Keep the peer off the public rendezvous server (AGENTS.md e2e rules).
+  {
+    echo "[options]"
+    echo "direct-server = 'Y'"
+    echo "custom-rendezvous-server = '127.0.0.1'"
+    [ "${AUTO_UPDATE:-}" = Y ] && echo "allow-auto-update = 'Y'"
+  } >"$USER_PREFS/RustDesk2.toml"
+}
+
+# What install.scpt does, plus the agent load the GUI performs after it.
+install_services() {
+  sudo "$APP/Contents/MacOS/service" --write-plists
+  sudo mkdir -p "$ROOT_PREFS"
+  sudo cp -f "$USER_PREFS/RustDesk.toml" "$ROOT_PREFS/" 2>/dev/null || true
+  sudo cp -f "$USER_PREFS/RustDesk2.toml" "$ROOT_PREFS/" 2>/dev/null || true
+  sudo launchctl bootout system/$SVC_LABEL 2>/dev/null || true
+  sudo launchctl bootstrap system "$DAEMON_PLIST"
+  launchctl bootstrap gui/"$UID_" "$AGENT_PLIST" 2>/dev/null ||
+    sudo launchctl bootstrap gui/"$UID_" "$AGENT_PLIST"
+}
+
+logfiles() {
+  sudo find "$USER_LOGS" "$ROOT_LOGS" -type f -name '*.log' 2>/dev/null | sort
+}
+
+snap() {
+  local f
+  logfiles | while read -r f; do echo "$f $(sudo wc -l "$f" | awk '{print $1}')"; done >"$WORK/state/snap"
+}
+
+newlines() {
+  local f old tag
+  logfiles | while read -r f; do
+    old=$(awk -v f="$f" '$1==f{print $2}' "$WORK/state/snap")
+    tag=$(echo "$f" | sed -e "s|$HOME|~|" -e 's|/Library/Logs/RustDesk||')
+    sudo tail -n +"$(( ${old:-0} + 1 ))" "$f" | sed "s|^|[$tag] |"
+  done
+}
+
+report() {
+  local label=$1 new="$WORK/state/new-$1.txt"
+  echo "::group::[$label] processes and sockets"
+  echo "app version: $(app_version)"
+  ps -axo pid,ppid,user,lstart,command | grep -i '[R]ustDesk' | grep -v repro.sh
+  echo "-- launchd service"
+  sudo launchctl print system/$SVC_LABEL 2>/dev/null | grep -E '^[[:space:]]*(state|pid|program|last exit code|runs) = '
+  echo "-- launchd agent"
+  launchctl print gui/"$UID_"/$AGT_LABEL 2>/dev/null | grep -E '^[[:space:]]*(state|pid|program|last exit code|runs) = '
+  echo "-- unix sockets"
+  sudo lsof -U 2>/dev/null | grep -E 'ipc_service|RustDesk-' | awk '{print $1, $2, $3, $NF}' | sort -u
+  ls -la /tmp/RustDesk-service /tmp/RustDesk-"$UID_" 2>/dev/null
+  echo "::endgroup::"
+  newlines >"$new"
+  cp "$new" "$OUT/"
+  echo "::group::[$label] new log lines (filtered)"
+  grep -E 'sync|ipc_service|Rejected|ipc server|start --server|Configuration|root-update|Update|tries|Username|panick|error|ERROR|WARN' "$new" | head -400
+  echo "::endgroup::"
+  local starts fail timed ok conn rej skip cfgrej
+  starts=$(grep -c 'tries of ipc service connection: 30' "$new")
+  fail=$(grep -c 'initial config sync from root failed' "$new")
+  timed=$(grep -c 'timed out waiting .* for initial config sync' "$new")
+  ok=$(grep -cE 'sync config from root|root config is empty' "$new")
+  conn=$(grep -c 'failed to connect to ipc_service' "$new")
+  rej=$(grep -c 'Rejected unauthorized connection on protected service-scoped IPC' "$new")
+  skip=$(grep -c 'skipped config sync' "$new")
+  cfgrej=$(grep -c 'Configuration sync rejected' "$new")
+  echo "RESULT $SCENARIO [$label] version=$(app_version) server_starts=$starts initial_sync_failed=$fail timed_out_3s=$timed synced_log=$ok connect_failed=$conn root_rejected=$rej skipped=$skip sync_rejected=$cfgrej" |
+    tee -a "$SUMMARY"
+  snap
+}
+
+wait_ready() {
+  local i
+  for i in $(seq 1 60); do
+    if [ -S /tmp/RustDesk-service/ipc_service ] && [ -S /tmp/RustDesk-"$UID_"/ipc ]; then
+      echo "sockets ready after ${i}s"
+      return 0
+    fi
+    sleep 1
+  done
+  echo "sockets not ready after 60s"
+  return 1
+}
+
+restart_server() {
+  launchctl kickstart -k gui/"$UID_"/$AGT_LABEL 2>/dev/null ||
+    sudo launchctl kickstart -k gui/"$UID_"/$AGT_LABEL
+}
+
+restart_service() {
+  sudo launchctl kickstart -k system/$SVC_LABEL
+}
+
+wait_version() {
+  local want=$1 limit=$2 i
+  for i in $(seq 1 "$limit"); do
+    if [ "$(app_version)" = "$want" ] && ! pgrep -f 'RustDesk --update' >/dev/null; then
+      echo "version $want in place after ${i}s"
+      return 0
+    fi
+    sleep 1
+  done
+  echo "version is $(app_version) after ${limit}s"
+  return 1
+}
+
+base_install() {
+  local v=$1
+  step "install $v with services"
+  write_user_prefs
+  copy_app "$v"
+  install_services
+  wait_ready
+  sleep 25
+  report "install-$v"
+}
+
+step "environment"
+sw_vers
+uname -a
+echo "uid=$UID_ user=$(id -un) console=$(stat -f '%Su(%u)' /dev/console)"
+launchctl print gui/"$UID_" 2>/dev/null | head -5
+
+case "$SCENARIO" in
+fresh153)
+  base_install 1.5.3
+  for n in 1 2 3; do
+    step "restart --server #$n"
+    restart_server
+    sleep 25
+    report "server-restart-$n"
+  done
+  for n in 1 2; do
+    step "restart service then --server #$n"
+    restart_service
+    sleep 3
+    restart_server
+    sleep 25
+    report "service-restart-$n"
+  done
+  ;;
+drag150to153)
+  base_install 1.5.0
+  step "replace the bundle with 1.5.3 while services keep running"
+  copy_app 1.5.3
+  sleep 10
+  report "after-drag-no-restart"
+  for n in 1 2; do
+    step "restart --server #$n (root service still the 1.5.0 process)"
+    restart_server
+    sleep 25
+    report "drag-server-restart-$n"
+  done
+  step "open the 1.5.3 GUI"
+  open "$APP" || true
+  sleep 30
+  report "drag-gui-open"
+  step "restart the root service, then --server"
+  restart_service
+  sleep 3
+  restart_server
+  sleep 25
+  report "drag-service-restart"
+  ;;
+cliupdate150to153)
+  base_install 1.5.0
+  step "update 1.5.0 -> 1.5.3 through 1.5.0's --update <dmg> (runs 1.5.3 update.scpt)"
+  dmg=$(dmg_of 1.5.3)
+  sudo "$APP/Contents/MacOS/RustDesk" --update "$dmg" 2>&1 | tail -20
+  wait_version 1.5.3 240
+  sleep 30
+  report "after-cli-update"
+  for n in 1 2; do
+    step "restart --server #$n"
+    restart_server
+    sleep 25
+    report "cli-server-restart-$n"
+  done
+  ;;
+autoupdate150)
+  AUTO_UPDATE=Y base_install 1.5.0
+  step "wait for the 1.5.0 root service to auto-update"
+  for i in $(seq 1 48); do
+    v=$(app_version)
+    [ "$v" != 1.5.0 ] && ! pgrep -f 'rustdesk_update.sh' >/dev/null && break
+    sleep 10
+  done
+  echo "version after wait: $(app_version)"
+  sleep 30
+  report "after-auto-update"
+  for n in 1 2; do
+    step "restart --server #$n"
+    restart_server
+    sleep 25
+    report "auto-server-restart-$n"
+  done
+  ;;
+*)
+  echo "unknown scenario $SCENARIO"
+  exit 2
+  ;;
+esac
+
+step "collect"
+mkdir -p "$OUT/user-logs" "$OUT/root-logs"
+cp -R "$USER_LOGS/." "$OUT/user-logs/" 2>/dev/null || true
+sudo cp -R "$ROOT_LOGS/." "$OUT/root-logs/" 2>/dev/null || true
+sudo cp /var/log/rustdesk_service.out /var/log/rustdesk_service.err "$OUT/" 2>/dev/null || true
+sudo find /tmp -maxdepth 2 -name 'rustdesk_root_update.log' -exec cp {} "$OUT/" \; 2>/dev/null || true
+sudo chown -R "$(id -u):$(id -g)" "$OUT"
+echo "::group::summary"
+cat "$SUMMARY"
+echo "::endgroup::"
