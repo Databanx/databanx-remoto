@@ -1,0 +1,87 @@
+# Temporary: e2e of #17453 on GitHub macOS runners. Lives only on branch e2e/17453-macos-paste.
+name: e2e-17453
+
+on:
+  push:
+    branches: [e2e/17453-macos-paste]
+    paths: [".github/workflows/e2e-17453.yml"]
+
+permissions:
+  contents: read
+
+env:
+  VCPKG_COMMIT_ID: "9e593bb18ea69cc5095e012465dcd675a822ed0d"
+  MAC_RUST_VERSION: "1.81"
+
+jobs:
+  probe:
+    runs-on: macos-26
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+        with:
+          persist-credentials: false
+      - run: bash .github/e2e17453/probe.sh
+      - if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: probe
+          path: ${{ runner.temp }}/probe
+
+  build:
+    runs-on: macos-26
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: pr, sha: 1b363fdd14dd7bd8baba0a1997e025ff0d5650ed }
+          - { name: master, sha: d9081d5b532659b08d74620d6289dd3bdf7c1d88 }
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+        with:
+          ref: ${{ matrix.sha }}
+          persist-credentials: false
+          submodules: recursive
+      - run: brew install llvm
+      - uses: lukka/run-vcpkg@b1a0dd252f06b9e25b3c022a9a03bd7a427fb6a2 # v11
+        with:
+          vcpkgGitCommitId: ${{ env.VCPKG_COMMIT_ID }}
+      - id: vcpkg-cache
+        uses: ./.github/actions/vcpkg-cache-restore
+        with:
+          name: aarch64-apple-darwin
+      - env:
+          VCPKG_BINARY_SOURCES: ${{ steps.vcpkg-cache.outputs.binary-sources || 'clear' }}
+        run: $VCPKG_ROOT/vcpkg install --x-install-root="$VCPKG_ROOT/installed"
+      - uses: dtolnay/rust-toolchain@e97e2d8cc328f1b50210efc529dca0028893a2d9 # v1
+        with:
+          toolchain: ${{ env.MAC_RUST_VERSION }}
+          targets: aarch64-apple-darwin
+      - run: cargo build --locked --features unix-file-copy-paste
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: rustdesk-${{ matrix.name }}
+          path: target/debug/rustdesk
+          retention-days: 3
+
+  test:
+    needs: build
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-26, macos-15]
+        name: [pr, master]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: rustdesk-${{ matrix.name }}
+          path: bin
+      - run: chmod +x bin/rustdesk && bash .github/e2e17453/run.sh bin/rustdesk "${{ matrix.name }} on ${{ matrix.os }}"
+      - if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: e2e-${{ matrix.name }}-${{ matrix.os }}
+          path: ${{ runner.temp }}/e2e-out
