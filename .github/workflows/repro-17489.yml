@@ -13,7 +13,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        scenario: [fresh154, cliupdate153to154, cliupdate150to154, drag153to154, guifirst153, guifirst154, console154]
+        scenario: [badroot150, badroot153, badroot154]
     runs-on: macos-latest
     timeout-minutes: 40
     steps:

@@ -319,6 +319,66 @@ console153)
     report "console-restored-after-$owner"
   done
   ;;
+badroot150 | badroot153 | badroot154)
+  v="1.5.${SCENARIO#badroot15}"
+  base_install "$v"
+  ROOT2="$ROOT_PREFS/RustDesk2.toml"
+  sudo cp -p "$ROOT2" "$WORK/root2.bak"
+  echo "::group::valid root RustDesk2.toml"
+  sudo cat "$ROOT2"
+  echo "::endgroup::"
+  show_root2() {
+    echo "root RustDesk2.toml now: $(sudo stat -f '%z bytes, mtime=%Sm' "$ROOT2")"
+    sudo head -c 200 "$ROOT2" | od -c | head -4
+  }
+  restore_root2() {
+    sudo cp -p "$WORK/root2.bak" "$ROOT2"
+  }
+  corrupt_root2() {
+    local kind=$1 size
+    size=$(sudo stat -f '%z' "$WORK/root2.bak")
+    case "$kind" in
+    garbage) printf 'this is not toml = = [\n' | sudo tee "$ROOT2" >/dev/null ;;
+    nul) sudo dd if=/dev/zero of="$ROOT2" bs="$size" count=1 2>/dev/null ;;
+    truncated) sudo head -c $((size / 2)) "$WORK/root2.bak" | sudo tee "$ROOT2" >/dev/null ;;
+    badutf8) printf '\377\376[options]\n' | sudo tee "$ROOT2" >/dev/null ;;
+    empty) sudo truncate -s 0 "$ROOT2" ;;
+    esac
+    sudo chmod 600 "$ROOT2"
+  }
+  for kind in garbage nul truncated badutf8 empty; do
+    step "root RustDesk2.toml: $kind, restart --server"
+    corrupt_root2 "$kind"
+    show_root2
+    restart_server
+    sleep 25
+    report "$kind-server-restart"
+    show_root2
+    if [ "$kind" = garbage ]; then
+      step "recovery attempt: restart the root service, then --server"
+      restart_service
+      sleep 3
+      restart_server
+      sleep 25
+      report "$kind-service-restart"
+      show_root2
+      step "recovery attempt: run a root --server for 45s, as the login-window agent does after a reboot"
+      sudo "$APP/Contents/MacOS/RustDesk" --server >/dev/null 2>&1 &
+      sleep 45
+      sudo pkill -f '^/Applications/RustDesk.app/Contents/MacOS/RustDesk --server$' -U 0 || true
+      sleep 2
+      show_root2
+      restart_server
+      sleep 25
+      report "$kind-after-root-server"
+    fi
+    step "restore the valid root RustDesk2.toml, restart --server"
+    restore_root2
+    restart_server
+    sleep 25
+    report "$kind-restored"
+  done
+  ;;
 fresh154)
   base_install 1.5.4
   for n in 1 2 3; do
