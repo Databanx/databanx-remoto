@@ -65,6 +65,9 @@ NOOWN_DIR="/Volumes/RDNOOWN/rd-e2e"
 MULTI_DIR="/Users/Shared/rd-e2e-multi"
 mkdir -p "$HOME_DIR" "$SHARED_DIR" "$VOL_DIR" "$TMP_SUB" "$EXFAT_DIR" "$NOOWN_DIR" "$MULTI_DIR"
 
+swiftc -O "$E/evlog.swift" -o "$RUNNER_TEMP/evlog"
+"$RUNNER_TEMP/evlog" > "$OUT/events.log" 2>&1 &
+EVPID=$!
 "$BIN" --server > "$OUT/server-stdout.log" 2>&1 &
 SPID=$!
 for _ in $(seq 1 60); do
@@ -99,6 +102,7 @@ EOF
 python "$E/ctl.py" 2>&1 | tee "$OUT/ctl.log"
 
 kill "$SPID" 2>/dev/null
+kill "$EVPID" 2>/dev/null
 sleep 2
 cp -R "$HOME/Library/Logs/RustDesk" "$OUT/rustdesk-logs" 2>/dev/null
 grep -rhE 'pasted to|paste|fsevent|clipboard|cliprdr|format|observ|panick|error|ignore|owned by' "$OUT/rustdesk-logs" 2>/dev/null | tail -80
