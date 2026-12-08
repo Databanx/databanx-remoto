@@ -11,6 +11,7 @@ import json
 import os
 import queue
 import random
+import shutil
 import socket
 import struct
 import subprocess
@@ -129,16 +130,48 @@ def login(port, password):
             c.send(m)
 
 
-def descriptor_pdu(name, size):
-    d = bytearray(592)
-    struct.pack_into("<I", d, 0, 0x04 | 0x20 | 0x40)
-    struct.pack_into("<I", d, 36, 0x80)
+def descriptor_pdu(entries):
+    """entries: (windows relative name, size); size < 0 marks a directory."""
+    out = struct.pack("<I", len(entries))
     filetime = int((time.time() + 11644473600) * 10_000_000)
-    struct.pack_into("<Q", d, 56, filetime)
-    struct.pack_into("<II", d, 64, size >> 32, size & 0xFFFFFFFF)
-    nm = name.encode("utf-16-le")
-    d[72 : 72 + len(nm)] = nm
-    return struct.pack("<I", 1) + bytes(d)
+    for name, size in entries:
+        d = bytearray(592)
+        struct.pack_into("<I", d, 0, 0x04 | 0x20 | 0x40)
+        struct.pack_into("<I", d, 36, 0x10 if size < 0 else 0x80)
+        struct.pack_into("<Q", d, 56, filetime)
+        n = max(size, 0)
+        struct.pack_into("<II", d, 64, n >> 32, n & 0xFFFFFFFF)
+        nm = name.encode("utf-16-le")
+        d[72 : 72 + len(nm)] = nm
+        out += bytes(d)
+    return out
+
+
+EVIL = "/Users/Shared/rd-evil"
+ATTACKER_SH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "attacker.sh")
+
+
+def start_attacker(log_path):
+    log(f"  starting attacker as rdother, planting into {EVIL}")
+    return subprocess.Popen(
+        ["sudo", "-u", "rdother", "/bin/bash", "-s"],
+        stdin=open(ATTACKER_SH, "rb"),
+        stdout=open(log_path, "ab"),
+        stderr=subprocess.STDOUT,
+        cwd="/",
+    )
+
+
+def stop_attacker(p):
+    subprocess.run(["sudo", "pkill", "-u", "rdother"], capture_output=True)
+    try:
+        p.wait(timeout=10)
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def local_path(root, name):
+    return os.path.join(root, *name.split("\\"))
 
 
 FINDER_PASTE = """
@@ -182,16 +215,56 @@ def wait_cliprdr(c, kind, timeout):
     return None
 
 
-def run_case(c, label, dest, size, shots):
-    name = f"rd-e2e-{label}.bin"
-    data = os.urandom(size)
-    target = os.path.join(dest, name)
-    if os.path.exists(target):
-        os.remove(target)
+def files_ok(root, entries, datas):
+    for (name, size), data in zip(entries, datas):
+        p = local_path(root, name)
+        if size < 0:
+            if not os.path.isdir(p):
+                return False
+            continue
+        if not os.path.isfile(p) or os.path.getsize(p) != size:
+            return False
+        with open(p, "rb") as f:
+            if hashlib.sha256(f.read()).digest() != hashlib.sha256(data).digest():
+                return False
+    return True
+
+
+def attacker_read(entries, datas):
+    """Files the attacker account got, checked by reading them as that account."""
+    got = []
+    for (name, size), data in zip(entries, datas):
+        if size < 0:
+            continue
+        p = local_path(EVIL, name)
+        if not os.path.exists(p):
+            continue
+        r = subprocess.run(["sudo", "-u", "rdother", "shasum", "-a", "256", p],
+                           capture_output=True, text=True)
+        same = r.returncode == 0 and r.stdout.split()[0] == hashlib.sha256(data).hexdigest()
+        got.append(f"{name}:{'read-ok' if same else 'present'}")
+    return got
+
+
+def remove(p):
+    if os.path.isdir(p) and not os.path.islink(p):
+        shutil.rmtree(p, ignore_errors=True)
+    elif os.path.lexists(p):
+        os.remove(p)
+
+
+def run_case(c, case, shots, out_dir):
+    label, dest = case["label"], case["dest"]
+    entries = [(n, s) for n, s in case["files"]]
+    datas = [os.urandom(s) if s >= 0 else b"" for _, s in entries]
+    linger = case.get("linger", 0)
+    for top in {n.split("\\")[0] for n, _ in entries}:
+        remove(os.path.join(dest, top))
     while not c.cliprdr.empty():
         c.cliprdr.get_nowait()
     before = set(os.listdir(dest))
-    log(f"case {label}: paste into {dest}")
+    attacker = start_attacker(os.path.join(out_dir, "attacker.log")) if case.get("attacker") else None
+    log(f"case {label}: paste {len(entries)} entries into {dest}")
     c.send(
         pb.Message(
             cliprdr=pb.Cliprdr(
@@ -208,81 +281,102 @@ def run_case(c, label, dest, size, shots):
     finder_paste(dest, os.path.join(shots, f"{label}.png"))
     req = wait_cliprdr(c, "format_data_request", 20)
     if req is None:
+        if attacker:
+            stop_attacker(attacker)
         extra = sorted(set(os.listdir(dest)) - before)
         log(f"  FAIL: no file list request; new entries in {dest}: {extra}")
         for e in extra:
-            p = os.path.join(dest, e)
-            if os.path.isfile(p):
-                os.remove(p)
+            remove(os.path.join(dest, e))
         return {"case": label, "dest": dest, "result": "FAIL", "why": "paste not observed", "left": extra}
+    pdu = descriptor_pdu(entries)
+    list_requests, ranges = 1, 0
     log(f"  file list requested (format {req.format_data_request.requested_format_id})")
-    c.send(
-        pb.Message(
-            cliprdr=pb.Cliprdr(
-                format_data_response=pb.CliprdrServerFormatDataResponse(
-                    msg_flags=1, format_data=descriptor_pdu(name, size)
-                )
-            )
-        )
-    )
-    sent, ranges = 0, 0
+    c.send(pb.Message(cliprdr=pb.Cliprdr(format_data_response=pb.CliprdrServerFormatDataResponse(
+        msg_flags=1, format_data=pdu))))
+    done_at = None
     end = time.time() + 60
-    while sent < size and time.time() < end:
-        m = wait_cliprdr(c, "file_contents_request", end - time.time())
-        if m is None:
-            break
-        r = m.file_contents_request
-        pos = (r.n_position_high << 32) | (r.n_position_low & 0xFFFFFFFF)
-        chunk = data[pos : pos + r.cb_requested]
-        c.send(
-            pb.Message(
-                cliprdr=pb.Cliprdr(
-                    file_contents_response=pb.CliprdrFileContentsResponse(
-                        msg_flags=1, stream_id=r.stream_id, requested_data=chunk
-                    )
-                )
-            )
-        )
-        sent = max(sent, pos + len(chunk))
-        ranges += 1
-    log(f"  served {sent} of {size} bytes in {ranges} range requests")
-    want = hashlib.sha256(data).hexdigest()
-    end = time.time() + 20
-    ok = False
+    last_check = 0
     while time.time() < end:
-        if os.path.isfile(target) and os.path.getsize(target) == size:
-            with open(target, "rb") as f:
-                ok = hashlib.sha256(f.read()).hexdigest() == want
-            if ok:
-                break
-        time.sleep(0.5)
+        now = time.time()
+        if done_at is None and now - last_check > 0.5:
+            last_check = now
+            if files_ok(dest, entries, datas):
+                done_at = now
+                log(f"  all {len(entries)} entries arrived in {dest}")
+        if done_at is not None and now >= done_at + linger:
+            break
+        try:
+            m = c.cliprdr.get(timeout=0.3)
+        except queue.Empty:
+            continue
+        kind = m.WhichOneof("union")
+        if kind == "format_data_request":
+            list_requests += 1
+            log(f"  file list requested again (#{list_requests})")
+            c.send(pb.Message(cliprdr=pb.Cliprdr(format_data_response=pb.CliprdrServerFormatDataResponse(
+                msg_flags=1, format_data=pdu))))
+        elif kind == "file_contents_request":
+            r = m.file_contents_request
+            i = r.list_index
+            data = datas[i] if 0 <= i < len(datas) else b""
+            if r.dw_flags & 1:
+                body = struct.pack("<Q", len(data))
+            else:
+                pos = (r.n_position_high << 32) | (r.n_position_low & 0xFFFFFFFF)
+                body = data[pos : pos + r.cb_requested]
+                ranges += 1
+            c.send(pb.Message(cliprdr=pb.Cliprdr(file_contents_response=pb.CliprdrFileContentsResponse(
+                msg_flags=1, stream_id=r.stream_id, requested_data=body))))
+        else:
+            log(f"  (other cliprdr from server: {kind})")
+    if attacker:
+        stop_attacker(attacker)
+    ok = files_ok(dest, entries, datas)
+    stolen = attacker_read(entries, datas) if case.get("attacker") else []
     extra = sorted(set(os.listdir(dest)) - before)
-    log(f"  {'PASS' if ok else 'FAIL'}: entries now: {extra}")
-    if os.path.exists(target):
-        os.remove(target)
+    placeholders = [e for e in extra if e.startswith(".rustdesk_")]
+    if stolen:
+        result, why = "HIJACKED", f"attacker got {stolen}"
+    elif not ok:
+        result, why = "FAIL", "content missing or wrong"
+    elif placeholders:
+        result, why = "FAIL", f"placeholder left: {placeholders}"
+    else:
+        result, why = "PASS", ""
+    log(f"  {result}: list requests {list_requests}, ranges {ranges}, entries now: {extra} {why}")
+    if case.get("attacker"):
+        r = subprocess.run(["sudo", "ls", "-la", EVIL], capture_output=True, text=True)
+        log(f"  {EVIL}:\n{r.stdout}")
+        subprocess.run(["sudo", "rm", "-rf", EVIL], capture_output=True)
+    for top in {n.split("\\")[0] for n, _ in entries}:
+        remove(os.path.join(dest, top))
+    for e in placeholders:
+        remove(os.path.join(dest, e))
     time.sleep(2)
-    return {"case": label, "dest": dest, "result": "PASS" if ok else "FAIL",
-            "why": "" if ok else "content missing or wrong", "left": extra, "ranges": ranges}
+    return {"case": label, "dest": dest, "result": result, "why": why, "left": extra,
+            "ranges": ranges, "list_requests": list_requests}
 
 
 def main():
     port = int(os.environ.get("RD_PORT", "21118"))
     shots = os.environ["SHOT_DIR"]
+    out_dir = os.path.dirname(os.environ["RESULTS"])
     cases = json.loads(os.environ["CASES"])
     c = login(port, os.environ["RD_PASSWORD"])
     threading.Thread(target=c.pump, daemon=True).start()
     time.sleep(3)
     results = []
-    for label, dest, size in cases:
+    for case in cases:
         if c.closed:
-            results.append({"case": label, "dest": dest, "result": "FAIL", "why": "connection closed"})
+            results.append({"case": case["label"], "dest": case["dest"], "result": "FAIL",
+                            "why": "connection closed"})
             continue
-        results.append(run_case(c, label, dest, size, shots))
+        results.append(run_case(c, case, shots, out_dir))
     log(f"server message counts: {c.seen}")
     with open(os.environ["RESULTS"], "w") as f:
         json.dump(results, f, indent=1)
     for r in results:
-        log(f"RESULT {r['case']:<12} {r['result']:<5} {r['dest']} {r.get('why', '')}")
+        log(f"RESULT {r['case']:<10} {r['result']:<8} {r['dest']} {r.get('why', '')}")
 
 
 if __name__ == "__main__":

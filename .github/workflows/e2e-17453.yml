@@ -14,27 +14,14 @@ env:
   MAC_RUST_VERSION: "1.81"
 
 jobs:
-  probe:
-    runs-on: macos-26
-    steps:
-      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
-        with:
-          persist-credentials: false
-      - run: bash .github/e2e17453/probe.sh
-      - if: always()
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
-        with:
-          name: probe
-          path: ${{ runner.temp }}/probe
-
   build:
     runs-on: macos-26
     strategy:
       fail-fast: false
       matrix:
         include:
-          - { name: pr, sha: 1b363fdd14dd7bd8baba0a1997e025ff0d5650ed }
-          - { name: master, sha: d9081d5b532659b08d74620d6289dd3bdf7c1d88 }
+          - { name: fix, sha: 62cf24e5a0c67a78bef9e6f016e105395129e17b }
+          - { name: vuln, sha: cbbb89a8f52a11a7513bca1728372e4e2c89ae6c }
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
         with:
@@ -69,7 +56,7 @@ jobs:
       fail-fast: false
       matrix:
         os: [macos-26, macos-15]
-        name: [pr, master]
+        name: [fix, vuln]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4

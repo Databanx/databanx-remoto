@@ -26,13 +26,43 @@ direct-server = "Y"
 custom-rendezvous-server = "127.0.0.1"
 EOF
 
+ME="$(id -un)"
+# A second local account: owns the ACL folder, and plays the attacker in the hijack case.
+sudo dscl . -create /Users/rdother
+sudo dscl . -create /Users/rdother UserShell /bin/bash
+sudo dscl . -create /Users/rdother UniqueID 5501
+sudo dscl . -create /Users/rdother PrimaryGroupID 20
+sudo dscl . -create /Users/rdother NFSHomeDirectory /Users/rdother
+ACL_DIR="/Users/rdother/drop"
+sudo mkdir -p "$ACL_DIR"
+sudo chown -R rdother:staff /Users/rdother
+sudo chmod 755 /Users/rdother
+sudo chmod 700 "$ACL_DIR"
+sudo chmod +a "$ME allow list,add_file,search,add_subdirectory,delete_child,readattr,writeattr,readextattr,writeextattr,readsecurity,file_inherit,directory_inherit" "$ACL_DIR"
+id rdother
+ls -lde "$ACL_DIR"
+
 hdiutil create -quiet -size 64m -fs APFS -volname RDE2E "$RUNNER_TEMP/rde2e.dmg"
 hdiutil attach -quiet "$RUNNER_TEMP/rde2e.dmg"
+hdiutil create -quiet -size 64m -fs ExFAT -volname RDEXFAT "$RUNNER_TEMP/rdexfat.dmg"
+hdiutil attach -quiet "$RUNNER_TEMP/rdexfat.dmg"
+hdiutil create -quiet -size 64m -fs APFS -volname RDNOOWN "$RUNNER_TEMP/rdnoown.dmg"
+hdiutil attach -quiet -owners off "$RUNNER_TEMP/rdnoown.dmg"
+mount | grep -E 'RDE2E|RDEXFAT|RDNOOWN'
+for v in /Volumes/RDE2E /Volumes/RDEXFAT /Volumes/RDNOOWN; do
+  touch "$v/.probe"
+  stat -f "$ME sees %N uid=%u" "$v/.probe"
+  sudo -u rdother stat -f "rdother sees %N uid=%u" "$v/.probe"
+  rm -f "$v/.probe"
+done
 HOME_DIR="$HOME/rd-e2e-home"
 SHARED_DIR="/Users/Shared/rd-e2e"
 VOL_DIR="/Volumes/RDE2E/rd-e2e"
 TMP_SUB="/private/tmp/rd-e2e-sub"
-mkdir -p "$HOME_DIR" "$SHARED_DIR" "$VOL_DIR" "$TMP_SUB"
+EXFAT_DIR="/Volumes/RDEXFAT/rd-e2e"
+NOOWN_DIR="/Volumes/RDNOOWN/rd-e2e"
+MULTI_DIR="/Users/Shared/rd-e2e-multi"
+mkdir -p "$HOME_DIR" "$SHARED_DIR" "$VOL_DIR" "$TMP_SUB" "$EXFAT_DIR" "$NOOWN_DIR" "$MULTI_DIR"
 
 "$BIN" --server > "$OUT/server-stdout.log" 2>&1 &
 SPID=$!
@@ -43,13 +73,32 @@ done
 nc -z 127.0.0.1 21118 || { echo "direct server did not come up"; }
 
 export SHOT_DIR="$OUT/shots" RESULTS="$OUT/results.json"
-export CASES="[[\"home\",\"$HOME_DIR\",5242881],[\"shared\",\"$SHARED_DIR\",1048576],[\"volume\",\"$VOL_DIR\",1048576],[\"tmp-sub\",\"$TMP_SUB\",1048576],[\"home-again\",\"$HOME_DIR\",1048576]]"
+export CASES="$(python3 - "$HOME_DIR" "$SHARED_DIR" "$VOL_DIR" "$TMP_SUB" "$ACL_DIR" "$EXFAT_DIR" "$NOOWN_DIR" "$MULTI_DIR" <<'EOF'
+import json, sys
+home, shared, vol, tmp, acl, exfat, noown, multi = sys.argv[1:]
+one = lambda label, dest, size: {"label": label, "dest": dest, "files": [[f"rd-e2e-{label}.bin", size]]}
+print(json.dumps([
+    one("home", home, 5242881),
+    one("shared", shared, 1048576),
+    one("volume", vol, 1048576),
+    one("tmp-sub", tmp, 1048576),
+    one("acl", acl, 1048576),
+    one("exfat", exfat, 1048576),
+    one("noowners", noown, 1048576),
+    {"label": "multi", "dest": multi, "files": [
+        ["rd-e2e-dir", -1], ["rd-e2e-dir\\a.bin", 300001], ["rd-e2e-dir\\sub", -1],
+        ["rd-e2e-dir\\sub\\b.bin", 70001], ["rd-e2e-c.bin", 1048576]]},
+    dict(one("hijack", home, 1048576), attacker=True, linger=12),
+    one("home-again", home, 1048576),
+]))
+EOF
+)"
 python "$E/ctl.py" 2>&1 | tee "$OUT/ctl.log"
 
 kill "$SPID" 2>/dev/null
 sleep 2
 cp -R "$HOME/Library/Logs/RustDesk" "$OUT/rustdesk-logs" 2>/dev/null
-grep -rhE 'pasted to|paste|fsevent|clipboard|cliprdr|format|observ|panick|error' "$OUT/rustdesk-logs" 2>/dev/null | tail -80
+grep -rhE 'pasted to|paste|fsevent|clipboard|cliprdr|format|observ|panick|error|ignore|owned by' "$OUT/rustdesk-logs" 2>/dev/null | tail -80
 
 {
   echo "### $LABEL"
@@ -59,4 +108,5 @@ grep -rhE 'pasted to|paste|fsevent|clipboard|cliprdr|format|observ|panick|error'
   grep 'RESULT' "$OUT/ctl.log"
   echo '```'
 } >> "$GITHUB_STEP_SUMMARY"
-hdiutil detach -quiet /Volumes/RDE2E || true
+cp "$OUT/attacker.log" "$OUT/attacker.txt" 2>/dev/null
+for v in RDE2E RDEXFAT RDNOOWN; do hdiutil detach -quiet "/Volumes/$v" || true; done
