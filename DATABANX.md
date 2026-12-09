@@ -10,7 +10,7 @@ Tudo fica em `src/databanx.rs`, aplicado em `load_custom_client()` no lugar do `
 
 - **Só entrada** (`conn-type=incoming`): tela única com ID e senha, sem campo de conexão, catálogo, recentes, favoritos,
   conta nem configurações (`disable-settings`, `disable-ab`, `disable-account`). O cliente recusa conexões de saída.
-- **Servidor da Databanx embutido**: `remoto.databanx.com.br`, com a chave pública do hbbs, por WebSocket (HTTPS, porta 443).
+- **Servidor da Databanx embutido**: `remoto.databanx.com.br`, com a chave pública do hbbs, nas portas nativas (TCP 21115–21117 e UDP 21116).
 - **Senha mais clique**: o técnico precisa da senha certa e, depois dela, o cliente ainda clica em "Aceitar" na janela
   de conexão (`require-click-after-password`, `handle_databanx_login` em `src/server/connection.rs`). Senha vazia ou
   errada não abre a janela, e o "Aceitar" é ignorado enquanto a senha não foi conferida. Só vale a senha temporária.
@@ -38,9 +38,8 @@ execução.
 
 ## Servidor (hbbs/hbbr)
 
-O servidor de ID e relay da Databanx (`remoto.databanx.com.br`) roda com a imagem `rustdesk/rustdesk-server` e atende
-os clientes por WebSocket em HTTPS (`/ws/id` e `/ws/relay`). O cliente aponta `api-server` para
-`https://remoto.databanx.com.br` só para o transporte usar `wss://`; não há API do Server Pro por trás. A operação do
+O servidor de ID e relay da Databanx (`remoto.databanx.com.br`) roda com a imagem `rustdesk/rustdesk-server` (open source) e atende
+os clientes nas portas nativas **TCP 21115–21117** e **UDP 21116**. A operação do
 servidor (onde roda, backup da chave) fica na documentação interna da Databanx: trocar a chave do servidor obriga a
 gerar um cliente novo.
 
@@ -50,9 +49,8 @@ O técnico usa o RustDesk normal (1.4 ou mais novo) com, em Configurações → 
 
 - Servidor de ID: `remoto.databanx.com.br`
 - Servidor de relay: `remoto.databanx.com.br`
-- Servidor de API: `https://remoto.databanx.com.br` (sem ele o WebSocket sai em `ws://`, porta 80)
 - Chave: `XFHtCgwibchXkDMEXYhZKga9qIDfqOGgOfmGexGoLRc=`
-- "Usar WebSocket" ligado
+- "Usar WebSocket" **desligado** (e campo Servidor de API vazio)
 
 Depois é só digitar o ID e a senha que o cliente informar e esperar ele clicar em "Aceitar". Sem a senha certa a janela
 de aceite nem aparece para o cliente.

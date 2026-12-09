@@ -10,8 +10,6 @@ use std::collections::HashMap;
 pub const APP_NAME: &str = "DatabanxRemoto";
 pub const RENDEZVOUS_SERVER: &str = "remoto.databanx.com.br";
 pub const SERVER_PUBLIC_KEY: &str = "XFHtCgwibchXkDMEXYhZKga9qIDfqOGgOfmGexGoLRc=";
-/// Only used to make the WebSocket transport pick `wss://` (see `hbb_common::websocket::check_ws`).
-pub const API_SERVER: &str = "https://remoto.databanx.com.br";
 
 /// Hard option checked by the server-side login flow: a correct password is not enough,
 /// the customer still has to click "Accept" in the connection window.
@@ -32,10 +30,9 @@ fn overwrite_settings() -> HashMap<String, String> {
         (keys::OPTION_CUSTOM_RENDEZVOUS_SERVER, RENDEZVOUS_SERVER),
         (keys::OPTION_RELAY_SERVER, RENDEZVOUS_SERVER),
         (keys::OPTION_KEY, SERVER_PUBLIC_KEY),
-        // The ID/relay server sits behind HTTPS (wss://remoto.databanx.com.br/ws/...),
-        // which also gets through customer firewalls that only allow port 443.
-        (keys::OPTION_ALLOW_WEBSOCKET, "Y"),
-        (keys::OPTION_API_SERVER, API_SERVER),
+        // OSS rustdesk-server (hbbs/hbbr) does not support desktop WebSocket registration;
+        // use native TCP/UDP 21115-21117 directly.
+        (keys::OPTION_ALLOW_WEBSOCKET, "N"),
         (keys::OPTION_VERIFICATION_METHOD, "use-temporary-password"),
         // "both" keeps the accept window; "password" would hide it and "click" would skip
         // the password. The login flow then requires both (see `require_click_after_password`).
@@ -111,15 +108,7 @@ mod tests {
             config::Config::get_option(keys::OPTION_KEY),
             SERVER_PUBLIC_KEY
         );
-        assert!(config::use_ws());
-        assert_eq!(
-            hbb_common::websocket::check_ws("remoto.databanx.com.br:21116"),
-            "wss://remoto.databanx.com.br/ws/id"
-        );
-        assert_eq!(
-            hbb_common::websocket::check_ws("remoto.databanx.com.br:21117"),
-            "wss://remoto.databanx.com.br/ws/relay"
-        );
+        assert!(!config::use_ws());
         assert_eq!(
             config::Config::get_option(keys::OPTION_APPROVE_MODE),
             "both"
